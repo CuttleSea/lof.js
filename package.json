@@ -1,0 +1,27 @@
+{
+  "name": "lossless-flow",
+  "version": "1.0.0",
+  "description": "Lossless Flow (LoF): lossless audio codec in pure JavaScript, forward LPC + adaptive NLMS prediction + range coding",
+  "license": "LGPL-3.0-or-later",
+  "author": "djTratoh and Claude Opus",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CuttleSea/lof.js.git"
+  },
+  "type": "module",
+  "main": "lof.js",
+  "bin": {
+    "lof": "cli.js"
+  },
+  "files": [
+    "lof.js",
+    "wav.js",
+    "cli.js"
+  ],
+  "scripts": {
+    "bench": "node bench.js"
+  },
+  "devDependencies": {
+    "libflacjs": "^5.6.0"
+  }
+}
