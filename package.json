@@ -1,6 +1,6 @@
 {
   "name": "lossless-flow",
-  "version": "1.0.1",
+  "version": "2.0.0",
   "description": "Lossless Flow (LoF): lossless audio codec in pure JavaScript, forward LPC + adaptive NLMS prediction + range coding",
   "license": "LGPL-3.0-or-later",
   "author": "djTratoh and Claude Opus",

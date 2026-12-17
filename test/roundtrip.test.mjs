@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { encode, decode } from '../lof.js';
 import { readWav, writeWav } from '../wav.js';
-import { tone, signal, ROOT } from './helpers.mjs';
+import { tone, signal, ROOT, toLof1, toLof2 } from './helpers.mjs';
 import { extensible } from './cases.mjs';
 
 const roundTrip = (pcm, opts) => { const back = decode(encode(pcm, opts)); assert.deepEqual(back.channels, pcm.channels); assert.equal(back.bits, pcm.bits); assert.equal(back.sampleRate, pcm.sampleRate); };
@@ -41,16 +41,17 @@ test('decode option maxSamples: exact limit passes, Infinity passes', () => {
 
 test('default maxSamples: 10 minutes at the stream rate', () => {
   // a header claiming 10 min + 1 sample at 8 kHz; refused before the frames are read
-  const bytes = encode({ sampleRate: 8000, bits: 16, channels: tone(1, 16, 8000, 100) });
+  // (patched in LOF1 form, then re-sealed as LOF2 so the header checksum is valid)
+  const bytes = toLof1(encode({ sampleRate: 8000, bits: 16, channels: tone(1, 16, 8000, 100) }));
   new DataView(bytes.buffer).setUint32(12, 600 * 8000 + 1);
-  assert.throws(() => decode(bytes), /more than maxSamples 4800000/);
+  assert.throws(() => decode(toLof2(bytes)), /more than maxSamples 4800000/);
 });
 
 test('L3: decoded samples are clamped to the declared bit depth', () => {
   const chs = [Int32Array.from({ length: 2000 }, (_, i) => Math.round(30000 * Math.sin(i / 10)))];
-  const bytes = encode({ sampleRate: 8000, bits: 16, channels: chs });
+  const bytes = toLof1(encode({ sampleRate: 8000, bits: 16, channels: chs }));
   new DataView(bytes.buffer).setUint32(8, 1 | (8 << 8));   // relabel as 8-bit: every sample is now out of range
-  const d = decode(bytes);
+  const d = decode(toLof2(bytes));
   assert.equal(d.bits, 8);
   assert.deepEqual(d.channels[0], chs[0].map((v) => Math.max(-128, Math.min(127, v))));
 });

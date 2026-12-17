@@ -109,21 +109,24 @@ Per sample and channel (stereo channels interleaved):
 
 ## File format (`.lof`)
 
-All integers are big-endian.
+All integers are big-endian. The encoder writes LOF2. The decoder also reads LOF1 (lof.js 1.x), which has the same layout without the two kinds of CRC.
 
 | Field | Size | Content |
 |---|---|---|
-| Magic | 4 bytes | `LOF1` |
+| Magic | 4 bytes | `LOF2` |
 | Sample rate | u32 | Hz |
 | Channels / bits | u32 | `channels \| (bits << 8)` |
 | Length | u32 | samples per channel |
 | Parameters | 8 × f64 | frame, a, ax, muA, b, muB, c, muC (`b`, `muB`: middle stage, `b` = 0 below grade 7) |
 | *(continued)* | 2 × f64 | lpcBlock, maxOrder |
 | Frame count | u32 | |
-| Seek table | u32 per frame | byte size of each frame |
+| Seek table | u32 per frame | byte size of each frame, its CRC included |
+| Header CRC | u32 | CRC-32 of every byte from the magic to the end of the seek table |
 | Frames | | independent; 2^18 samples each (5.9 s at 44.1 kHz) |
 
-Each frame holds: three u32 lengths (LPC section, tables, range-coded bytes), then the LPC coefficients per block and channel, the frequency tables, the range-coded symbols and the raw bits.
+Each frame holds: three u32 lengths (LPC section, tables, range-coded bytes), then the LPC coefficients per block and channel, the frequency tables, the range-coded symbols and the raw bits, and last a u32 CRC-32 of the frame's other bytes.
+
+CRC-32 is the IEEE 802.3 one used by zlib and PNG (reflected, polynomial `0xEDB88320`). The decoder checks each CRC before it uses the bytes it covers, and a damaged file ends in `lof: header checksum mismatch` or `lof: frame N checksum mismatch` (N counts from 0) instead of wrong audio. The CRCs add 4 bytes per frame plus 4: 128 bytes for a 3-minute track at 44.1 kHz (31 frames).
 
 ## Patents
 
@@ -146,7 +149,7 @@ This is a summary of public records checked on 2026-12-15. **It isn't legal advi
 | `bench.js` | `node bench.js <folder of .wav> [grades, e.g. 0,5,10]`: LoF vs FLAC sizes and speeds, grouped by file name (`lossless` / `synth` / everything else counts as lossy-sourced); checks every round trip; writes `results.json`. Needs `npm i` (libflac.js) |
 | `flacjs.js` | FLAC baseline using libflac.js's pure-JS build (benchmark only) |
 | `results.json` | The measurements above |
-| `test/` | `node --test 'test/*.test.mjs'`: round trips, files written by 1.0.0, and damaged or hostile input |
+| `test/` | `node --test 'test/*.test.mjs'`: round trips, files written by 1.0.0 (LOF1), LOF2 checksums, and damaged or hostile input |
 
 ## Authors
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 // Lossless Flow (LoF) — lossless audio codec in pure JavaScript (no WebAssembly, no dependencies).
-// File extension: .lof   Stream identifier: "LOF1"
+// File extension: .lof   Stream identifier: "LOF2" (writes LOF2; reads LOF2 and LOF1)
 //
 // Pipeline per sample and channel:
 //   * forward LPC (order up to 16 by default, chosen per 4096-sample block by the encoder; covariance least squares,
@@ -505,7 +505,17 @@ export const DEFAULT_GRADE = 5;
 export const DEFAULTS = { ...BASE, ...GRADES[DEFAULT_GRADE] };
 
 // encode options: { grade: 0..10 } (default 5); individual settings (a, ax, c, b, orders, ...) override the grade.
-const MAGIC = 0x4C4F4631; // "LOF1"
+const MAGIC1 = 0x4C4F4631; // "LOF1": 1.x streams, read only
+const MAGIC2 = 0x4C4F4632; // "LOF2": LOF1 plus a CRC-32 after the seek table (header) and at the end of every frame
+
+// CRC-32 (IEEE 802.3, reflected, polynomial 0xEDB88320; the zlib / PNG one) over u8[start, end)
+const CRC_TABLE = new Int32Array(256);
+for (let i = 0; i < 256; i++) { let c = i; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; CRC_TABLE[i] = c; }
+function crc32(u8, start, end) {
+  let c = -1;
+  for (let i = start; i < end; i++) c = CRC_TABLE[(c ^ u8[i]) & 255] ^ (c >>> 8);
+  return (c ^ -1) >>> 0;
+}
 const NUMKEYS = ['frame', 'a', 'ax', 'muA', 'b', 'muB', 'c', 'muC', 'lpcBlock', 'maxOrder'];
 
 // Limits shared by encoder and decoder (the encoder never writes a stream its decoder rejects). They bound decode
@@ -539,13 +549,14 @@ export function encode({ sampleRate, bits = 16, channels }, opts = {}) {
   }
   const frames = [];
   for (let s0 = 0; s0 < n; s0 += o.frame) frames.push(encodeFrame(channels, s0, Math.min(o.frame, n - s0), o));
-  const hdr = 16 + NUMKEYS.length * 8 + 4 + frames.length * 4;
-  const out = new Uint8Array(hdr + frames.reduce((a, f) => a + f.length, 0)), dv = new DataView(out.buffer);
+  const hdr = 16 + NUMKEYS.length * 8 + 4 + frames.length * 4 + 4;
+  const out = new Uint8Array(hdr + frames.reduce((a, f) => a + f.length + 4, 0)), dv = new DataView(out.buffer);
   let p = 0; const u32 = (v) => { dv.setUint32(p, v); p += 4; };
-  u32(MAGIC); u32(sampleRate); u32(C | (bits << 8)); u32(n);
+  u32(MAGIC2); u32(sampleRate); u32(C | (bits << 8)); u32(n);
   for (const k of NUMKEYS) { dv.setFloat64(p, o[k]); p += 8; }
-  u32(frames.length); for (const f of frames) u32(f.length);          // seek table
-  for (const f of frames) { out.set(f, p); p += f.length; }
+  u32(frames.length); for (const f of frames) u32(f.length + 4);      // seek table (frame sizes include the CRC)
+  u32(crc32(out, 0, p));                                               // header CRC: magic .. end of seek table
+  for (const f of frames) { const s = p; out.set(f, p); p += f.length; u32(crc32(out, s, p)); }
   return out;
 }
 
@@ -560,8 +571,14 @@ export function decode(bytes, opts = {}) {
   if (bytes.length < 4) throw new Error('not a Lossless Flow (.lof) stream');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); let p = 0;
   const u32 = () => { const v = dv.getUint32(p); p += 4; return v; };
-  if (u32() !== MAGIC) throw new Error('not a Lossless Flow (.lof) stream');
+  const magic = u32(), v2 = magic === MAGIC2;
+  if (magic !== MAGIC1 && !v2) throw new Error('not a Lossless Flow (.lof) stream');
   if (bytes.length < HDR) throw new Error('lof: corrupt stream (header truncated)');
+  if (v2) {                                                // LOF2: check the header CRC before any header field is used
+    const hEnd = HDR + dv.getUint32(HDR - 4) * 4;          // end of the seek table; the CRC follows it
+    if (hEnd + 4 > bytes.length) throw new Error('lof: corrupt stream (seek table truncated)');
+    if (crc32(bytes, 0, hEnd) !== dv.getUint32(hEnd)) throw new Error('lof: header checksum mismatch');
+  }
   const sampleRate = u32(), cb = u32(), C = cb & 255, bits = cb >>> 8, n = u32(), o = {};
   for (const k of NUMKEYS) { o[k] = dv.getFloat64(p); p += 8; }
   if (C !== 1 && C !== 2) throw new Error('lof: corrupt stream (channel count must be 1 or 2)');
@@ -574,9 +591,18 @@ export function decode(bytes, opts = {}) {
   if (nf !== Math.ceil(n / o.frame)) throw new Error('lof: corrupt stream (frame count does not match length)');
   if (nf * 4 > bytes.length - p) throw new Error('lof: corrupt stream (seek table truncated)');
   const sizes = []; let total = 0; for (let i = 0; i < nf; i++) { const s = u32(); sizes.push(s); total += s; }
+  if (v2) p += 4;                                          // header CRC, checked above
   if (total > bytes.length - p) throw new Error('lof: corrupt stream (frames truncated)');
   const chs = []; for (let c = 0; c < C; c++) chs.push(new Int32Array(n));
-  for (let f = 0, s0 = 0; f < nf; f++, s0 += o.frame) { decodeFrame(bytes.subarray(p, p + sizes[f]), chs, s0, Math.min(o.frame, n - s0), o); p += sizes[f]; }
+  for (let f = 0, s0 = 0; f < nf; f++, s0 += o.frame) {
+    let end = p + sizes[f];
+    if (v2) {                                              // LOF2: the frame's last 4 bytes are the CRC of the rest
+      if (sizes[f] < 4) throw new Error('lof: corrupt stream (frame truncated)');
+      end -= 4;
+      if (crc32(bytes, p, end) !== dv.getUint32(end)) throw new Error(`lof: frame ${f} checksum mismatch`);
+    }
+    decodeFrame(bytes.subarray(p, end), chs, s0, Math.min(o.frame, n - s0), o); p += sizes[f];
+  }
   // samples outside the declared bit depth can only come from a damaged or hostile stream: clamp them
   const lo = -(2 ** (bits - 1)), hi = 2 ** (bits - 1) - 1;
   for (const ch of chs) for (let i = 0; i < n; i++) { const v = ch[i]; if (v > hi) ch[i] = hi; else if (v < lo) ch[i] = lo; }

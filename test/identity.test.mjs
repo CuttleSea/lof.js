@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Files written by lof.js 1.0.0 decode to the same samples, and the encoder still writes the same bytes.
+// Files written by lof.js 1.0.0 (LOF1) decode to the same samples, and the encoder still writes the same bytes:
+// its LOF2 output with the CRCs and the magic difference removed is byte-identical to the 1.0.0 file.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import { encode, decode } from '../lof.js';
-import { tone } from './helpers.mjs';
+import { tone, toLof1 } from './helpers.mjs';
 
 const dir = new URL('fixtures/v1.0.0/', import.meta.url);
 const manifest = JSON.parse(fs.readFileSync(new URL('manifest.json', dir)));
@@ -23,7 +24,7 @@ for (const b of manifest.bases) {
     const bytes = read(b.file); assert.equal(sha(bytes), b.sha256);
     const d = decode(bytes);
     assert.equal(pcmSha(d.channels), b.pcmSha256);
-    assert.equal(sha(encode(d, { grade: b.grade, frame: b.frame })), b.sha256);
+    assert.equal(sha(toLof1(encode(d, { grade: b.grade, frame: b.frame }))), b.sha256);
   });
 }
 
@@ -33,6 +34,6 @@ for (const t of manifest.tones) {
     if (t.frame) opts.frame = t.frame;
     const bytes = read(t.file);
     assert.deepEqual(decode(bytes).channels, chs);
-    assert.equal(sha(encode({ sampleRate: t.rate, bits: t.bits, channels: chs }, opts)), t.sha256);
+    assert.equal(sha(toLof1(encode({ sampleRate: t.rate, bits: t.bits, channels: chs }, opts))), t.sha256);
   });
 }

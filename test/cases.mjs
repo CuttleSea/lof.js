@@ -2,7 +2,7 @@
 // Hostile and invalid inputs. Each case must end in a clean error that matches `expect`; test/child.mjs runs
 // one case per process. Every crafted stream differs from the valid `crafted-ok` stream in one defect only.
 import fs from 'node:fs';
-import { build, tables, ONLY, EMPTY, ZERO_LPC, tone } from './helpers.mjs';
+import { build, tables, ONLY, EMPTY, ZERO_LPC, tone, toLof2, reseal } from './helpers.mjs';
 
 const fixture = (name) => new Uint8Array(fs.readFileSync(new URL(`fixtures/repro/${name}`, import.meta.url)));
 const all = (t) => tables(...new Array(26).fill(t));
@@ -14,10 +14,15 @@ const D = (bytes, expect, opts) => ({ kind: 'decode', bytes: () => bytes, opts, 
 const E = (run, expect) => ({ kind: 'encode', run, expect });
 const W = (run, expect) => ({ kind: 'wav', run, expect });
 const pcm = (over = {}) => ({ sampleRate: 44100, bits: 16, channels: tone(1, 16, 44100, 500), ...over });
+// LOF2: the valid crafted stream (header 100 + 4 seek + 4 CRC = 108 bytes, then one frame ending in its CRC)
+const ok2 = () => toLof2(build({ frames: [frame()] }));
+const hit = (b, i, x = 1) => { b[i < 0 ? b.length + i : i] ^= x; return b; };
+const set32 = (b, i, v) => { new DataView(b.buffer).setUint32(i, v); return b; };
 const wav = (patch) => (m) => { const w = m.wav.writeWav({ sampleRate: 8000, bits: 16, channels: [new Int32Array(8)] }); patch(w, new DataView(w.buffer)); return m.wav.readWav(w); };
 
 export const OK = {
   'crafted-ok': () => build({ frames: [frame()] }),
+  'crafted-ok LOF2': ok2,
   'crafted-ok-rc': () => build({ frames: [frame({ tables: all(HALF), rc: new Array(200).fill(0x55), raw: new Array(200).fill(0) })] }),
 };
 
@@ -75,6 +80,19 @@ export const CASES = {
   'H2 sample rate 0': D(build({ rate: 0, frames: [frame()] }), /sample rate 0/),
   'H2 header truncated': D(build({ frames: [frame()] }).subarray(0, 60), /header truncated/),
   'H2 shorter than the magic': D(new Uint8Array([0x4C, 0x4F]), /not a Lossless Flow/),
+
+  // ---- LOF2 checksums (M3): one defect each in the valid LOF2 stream
+  'C1 LOF2 header byte damaged': D(hit(ok2(), 20), /^lof: header checksum mismatch$/),
+  'C1 LOF2 seek table size damaged': D(hit(ok2(), 100 + 3, 4), /^lof: header checksum mismatch$/),
+  'C1 LOF2 header CRC damaged': D(hit(ok2(), 104 + 2), /^lof: header checksum mismatch$/),
+  'C1 LOF2 frame byte damaged': D(hit(ok2(), 108 + 13), /^lof: frame 0 checksum mismatch$/),
+  'C1 LOF2 frame CRC damaged': D(hit(ok2(), -1, 0x80), /^lof: frame 0 checksum mismatch$/),
+  'C1 LOF2 frame count 2^32-1': D(set32(ok2(), 96, 0xFFFFFFFF), /seek table truncated/),
+  'C1 LOF2 no room for the header CRC': D(ok2().subarray(0, 106), /seek table truncated/),
+  'C1 LOF2 frame truncated': D(ok2().subarray(0, 120), /frames truncated/),
+  'C1 LOF2 frame shorter than its CRC': D(reseal(set32(ok2(), 100, 3)), /frame truncated/),
+  'C1 LOF2 deeper guards still run (R3)': D(toLof2(build({ frames: [frame({ tables: all(EMPTY) })] })), /symbol not in table/),
+  'C1 LOF2 limits still checked (R1c)': D(reseal(set32(ok2(), 16 + 6 * 8, 0x40F00000)), /c must be an integer/),
 
   // ---- encoder input (M2, L1)
   'M2 samples 2^30 with bits 32': E((m) => m.lof.encode(pcm({ bits: 32, channels: [Int32Array.from({ length: 4096 }, (_, i) => Math.round(Math.sin(i / 3) * (2 ** 30 - 1)))] })), /bits must be/),

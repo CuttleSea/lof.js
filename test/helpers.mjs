@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
-// Shared test helpers: deterministic signals and a builder for hand-made LOF1 streams.
+// Shared test helpers: deterministic signals, a builder for hand-made LOF1 streams, LOF1 <-> LOF2 conversion.
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -56,6 +56,51 @@ export function build({ rate = 44100, C = 1, bits = 16, n = 1000, params = {}, f
   out.set(hdr); let p = hdr.length; for (const f of fb) { out.set(f, p); p += f.length; }
   return out;
 }
+
+// CRC-32 (IEEE, reflected 0xEDB88320), bit by bit: written apart from lof.js's table version so a broken table shows
+export function crc32(u8, start = 0, end = u8.length) {
+  let c = 0xFFFFFFFF;
+  for (let i = start; i < end; i++) { c ^= u8[i]; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; }
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+
+// LOF2 <-> LOF1: the same bytes with the magic changed, the header CRC (after the seek table) and the 4-byte CRC at
+// the end of every frame added or removed, and the seek table sizes adjusted by 4. toLof1 checks every CRC it drops.
+const HDR = 16 + NUMKEYS.length * 8 + 4;
+export function toLof1(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), nf = dv.getUint32(HDR - 4), hEnd = HDR + 4 * nf;
+  if (dv.getUint32(0) !== 0x4C4F4632) throw new Error('toLof1: not LOF2');
+  if (crc32(b, 0, hEnd) !== dv.getUint32(hEnd)) throw new Error('toLof1: header CRC');
+  const parts = [b.slice(0, hEnd)], pd = new DataView(parts[0].buffer);
+  pd.setUint32(0, 0x4C4F4631);
+  let p = hEnd + 4;
+  for (let f = 0; f < nf; f++) {
+    const s = dv.getUint32(HDR + 4 * f), end = p + s - 4;
+    if (crc32(b, p, end) !== dv.getUint32(end)) throw new Error(`toLof1: frame ${f} CRC`);
+    pd.setUint32(HDR + 4 * f, s - 4); parts.push(b.subarray(p, end)); p += s;
+  }
+  if (p !== b.length) throw new Error('toLof1: trailing bytes');
+  return concat(parts);
+}
+export function toLof2(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), nf = dv.getUint32(HDR - 4), hEnd = HDR + 4 * nf;
+  const head = new Uint8Array(hEnd + 4), hd = new DataView(head.buffer); head.set(b.subarray(0, hEnd));
+  hd.setUint32(0, 0x4C4F4632);
+  const parts = [head]; let p = hEnd;
+  for (let f = 0; f < nf; f++) {
+    const s = dv.getUint32(HDR + 4 * f), fr = new Uint8Array(s + 4);
+    fr.set(b.subarray(p, p + s)); new DataView(fr.buffer).setUint32(s, crc32(fr, 0, s));
+    hd.setUint32(HDR + 4 * f, s + 4); parts.push(fr); p += s;
+  }
+  hd.setUint32(hEnd, crc32(head, 0, hEnd));
+  return concat(parts);
+}
+// rewrite a LOF2 stream's header CRC after the header was edited on purpose
+export function reseal(b) {
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), hEnd = HDR + 4 * dv.getUint32(HDR - 4);
+  dv.setUint32(hEnd, crc32(b, 0, hEnd)); return b;
+}
+const concat = (parts) => { const out = new Uint8Array(parts.reduce((a, x) => a + x.length, 0)); let q = 0; for (const x of parts) { out.set(x, q); q += x.length; } return out; };
 
 // context tables: 26 entries; EMPTY = no symbols, ONLY(s) = symbol s with frequency 4096
 export const EMPTY = [255];
