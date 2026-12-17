@@ -63,20 +63,28 @@ export function crc32(u8, start = 0, end = u8.length) {
   for (let i = start; i < end; i++) { c ^= u8[i]; for (let k = 0; k < 8; k++) c = c & 1 ? (c >>> 1) ^ 0xEDB88320 : c >>> 1; }
   return (c ^ 0xFFFFFFFF) >>> 0;
 }
+// LOF2 frame i's CRC: CRC-32 of (header CRC u32 BE, i u32 BE, the frame's bytes)
+export function frameCrc(hcrc, i, u8, start = 0, end = u8.length) {
+  const x = new Uint8Array(8 + end - start), dv = new DataView(x.buffer);
+  dv.setUint32(0, hcrc); dv.setUint32(4, i); x.set(u8.subarray(start, end), 8);
+  return crc32(x);
+}
 
 // LOF2 <-> LOF1: the same bytes with the magic changed, the header CRC (after the seek table) and the 4-byte CRC at
 // the end of every frame added or removed, and the seek table sizes adjusted by 4. toLof1 checks every CRC it drops.
+// (lof.js reads LOF1 streams with trailing bytes; LOF2 refuses them, so toLof1 refuses them too.)
 const HDR = 16 + NUMKEYS.length * 8 + 4;
 export function toLof1(b) {
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), nf = dv.getUint32(HDR - 4), hEnd = HDR + 4 * nf;
   if (dv.getUint32(0) !== 0x4C4F4632) throw new Error('toLof1: not LOF2');
-  if (crc32(b, 0, hEnd) !== dv.getUint32(hEnd)) throw new Error('toLof1: header CRC');
+  const hcrc = crc32(b, 0, hEnd);
+  if (hcrc !== dv.getUint32(hEnd)) throw new Error('toLof1: header CRC');
   const parts = [b.slice(0, hEnd)], pd = new DataView(parts[0].buffer);
   pd.setUint32(0, 0x4C4F4631);
   let p = hEnd + 4;
   for (let f = 0; f < nf; f++) {
     const s = dv.getUint32(HDR + 4 * f), end = p + s - 4;
-    if (crc32(b, p, end) !== dv.getUint32(end)) throw new Error(`toLof1: frame ${f} CRC`);
+    if (frameCrc(hcrc, f, b, p, end) !== dv.getUint32(end)) throw new Error(`toLof1: frame ${f} CRC`);
     pd.setUint32(HDR + 4 * f, s - 4); parts.push(b.subarray(p, end)); p += s;
   }
   if (p !== b.length) throw new Error('toLof1: trailing bytes');
@@ -86,19 +94,28 @@ export function toLof2(b) {
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), nf = dv.getUint32(HDR - 4), hEnd = HDR + 4 * nf;
   const head = new Uint8Array(hEnd + 4), hd = new DataView(head.buffer); head.set(b.subarray(0, hEnd));
   hd.setUint32(0, 0x4C4F4632);
+  for (let f = 0; f < nf; f++) hd.setUint32(HDR + 4 * f, dv.getUint32(HDR + 4 * f) + 4);
+  const hcrc = crc32(head, 0, hEnd); hd.setUint32(hEnd, hcrc);
   const parts = [head]; let p = hEnd;
   for (let f = 0; f < nf; f++) {
     const s = dv.getUint32(HDR + 4 * f), fr = new Uint8Array(s + 4);
-    fr.set(b.subarray(p, p + s)); new DataView(fr.buffer).setUint32(s, crc32(fr, 0, s));
-    hd.setUint32(HDR + 4 * f, s + 4); parts.push(fr); p += s;
+    fr.set(b.subarray(p, p + s)); new DataView(fr.buffer).setUint32(s, frameCrc(hcrc, f, fr, 0, s));
+    parts.push(fr); p += s;
   }
-  hd.setUint32(hEnd, crc32(head, 0, hEnd));
   return concat(parts);
 }
-// rewrite a LOF2 stream's header CRC after the header was edited on purpose
+// rewrite a LOF2 stream's header CRC after the header was edited on purpose, and every frame CRC that fits in the
+// stream (they are seeded with the header CRC)
 export function reseal(b) {
-  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), hEnd = HDR + 4 * dv.getUint32(HDR - 4);
-  dv.setUint32(hEnd, crc32(b, 0, hEnd)); return b;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength), nf = dv.getUint32(HDR - 4), hEnd = HDR + 4 * nf;
+  const hcrc = crc32(b, 0, hEnd); dv.setUint32(hEnd, hcrc);
+  let p = hEnd + 4;
+  for (let f = 0; f < nf; f++) {
+    const s = dv.getUint32(HDR + 4 * f);
+    if (s < 4 || p + s > b.length) break;
+    dv.setUint32(p + s - 4, frameCrc(hcrc, f, b, p, p + s - 4)); p += s;
+  }
+  return b;
 }
 const concat = (parts) => { const out = new Uint8Array(parts.reduce((a, x) => a + x.length, 0)); let q = 0; for (const x of parts) { out.set(x, q); q += x.length; } return out; };
 

@@ -124,9 +124,9 @@ All integers are big-endian. The encoder writes LOF2. The decoder also reads LOF
 | Header CRC | u32 | CRC-32 of every byte from the magic to the end of the seek table |
 | Frames | | independent; 2^18 samples each (5.9 s at 44.1 kHz) |
 
-Each frame holds: three u32 lengths (LPC section, tables, range-coded bytes), then the LPC coefficients per block and channel, the frequency tables, the range-coded symbols and the raw bits, and last a u32 CRC-32 of the frame's other bytes.
+Each frame holds: three u32 lengths (LPC section, tables, range-coded bytes), then the LPC coefficients per block and channel, the frequency tables, the range-coded symbols and the raw bits, and last a u32 CRC-32 over the header CRC (u32), the frame's index from 0 (u32) and the frame's other bytes. This binds each frame to its file and position: a frame swapped, moved or copied in from another file fails its check.
 
-CRC-32 is the IEEE 802.3 one used by zlib and PNG (reflected, polynomial `0xEDB88320`). The decoder checks each CRC before it uses the bytes it covers, and a damaged file ends in `lof: header checksum mismatch` or `lof: frame N checksum mismatch` (N counts from 0) instead of wrong audio. The CRCs add 4 bytes per frame plus 4: 128 bytes for a 3-minute track at 44.1 kHz (31 frames).
+CRC-32 is the IEEE 802.3 one used by zlib and PNG (reflected, polynomial `0xEDB88320`). The decoder checks each CRC before it uses the bytes it covers, and a damaged file ends in `lof: header checksum mismatch` or `lof: frame N checksum mismatch` (N counts from 0) instead of wrong audio. A LOF2 stream with bytes after its last frame ends in `lof: trailing bytes after last frame` (LOF1 streams still accept them). The CRCs add 4 bytes per frame plus 4: 128 bytes for a 3-minute track at 44.1 kHz (31 frames).
 
 ## Patents
 

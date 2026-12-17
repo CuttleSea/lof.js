@@ -90,7 +90,7 @@ export const CASES = {
   'C1 LOF2 frame count 2^32-1': D(set32(ok2(), 96, 0xFFFFFFFF), /seek table truncated/),
   'C1 LOF2 no room for the header CRC': D(ok2().subarray(0, 106), /seek table truncated/),
   'C1 LOF2 frame truncated': D(ok2().subarray(0, 120), /frames truncated/),
-  'C1 LOF2 frame shorter than its CRC': D(reseal(set32(ok2(), 100, 3)), /frame truncated/),
+  'C1 LOF2 frame shorter than its CRC': D(reseal(set32(ok2(), 100, 3).slice(0, 108 + 3)), /frame truncated/),
   'C1 LOF2 deeper guards still run (R3)': D(toLof2(build({ frames: [frame({ tables: all(EMPTY) })] })), /symbol not in table/),
   'C1 LOF2 limits still checked (R1c)': D(reseal(set32(ok2(), 16 + 6 * 8, 0x40F00000)), /c must be an integer/),
 

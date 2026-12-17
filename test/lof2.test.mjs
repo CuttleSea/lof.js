@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { encode, decode } from '../lof.js';
-import { tone, signal, prng, crc32, toLof1, toLof2 } from './helpers.mjs';
+import { tone, signal, prng, crc32, frameCrc, toLof1, toLof2 } from './helpers.mjs';
 
 const HDR = 100;   // magic, rate, channels|bits, length, 10 x f64, frame count
 const u32 = (b, i) => new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(i);
@@ -32,9 +32,10 @@ for (const C of [1, 2]) for (const bits of [8, 16, 24]) {
       assert.equal(new TextDecoder().decode(b.subarray(0, 4)), 'LOF2');
       const nf = u32(b, HDR - 4), hEnd = HDR + 4 * nf;
       assert.equal(nf, 3);
-      assert.equal(u32(b, hEnd), crc32(b, 0, hEnd), 'header CRC after the seek table');
+      const hcrc = crc32(b, 0, hEnd);
+      assert.equal(u32(b, hEnd), hcrc, 'header CRC after the seek table');
       let p = hEnd + 4;
-      for (let f = 0; f < nf; f++) { const s = u32(b, HDR + 4 * f); assert.equal(u32(b, p + s - 4), crc32(b, p, p + s - 4), `frame ${f} CRC`); p += s; }
+      for (let f = 0; f < nf; f++) { const s = u32(b, HDR + 4 * f); assert.equal(u32(b, p + s - 4), frameCrc(hcrc, f, b, p, p + s - 4), `frame ${f} CRC (seeded with header CRC and index)`); p += s; }
       assert.equal(p, b.length, 'seek table sizes (CRC included) cover the whole stream');
       assert.equal(b.length, toLof1(b).length + 4 * nf + 4, 'overhead = 4 bytes per frame + 4');
       assert.deepEqual(decode(b).channels, pcm.channels);
@@ -83,4 +84,45 @@ test('splices from another LOF2 stream are detected (300 random splices)', () =>
     vs.push(verdict(x));
   }
   assert.equal(tally(vs).silent, undefined);
+});
+
+// frame i's [start, end) byte range (CRC included) in a LOF2 stream
+const frameAt = (b, i) => { const nf = u32(b, HDR - 4); let p = HDR + 4 * nf + 4; for (let f = 0; f < i; f++) p += u32(b, HDR + 4 * f); return [p, p + u32(b, HDR + 4 * i)]; };
+const silence = (rate) => encode({ sampleRate: rate, bits: 16, channels: signal('silence', 2, 16, 256) }, { frame: 64 });
+
+test('two equal-size frames swapped: frame checksum mismatch (CRC bound to the index)', () => {
+  const b = silence(8000), [a0, a1] = frameAt(b, 0), [b0, b1] = frameAt(b, 2);
+  assert.equal(a1 - a0, b1 - b0, 'frames 0 and 2 have the same size');
+  const x = b.slice(); x.set(b.subarray(b0, b1), a0); x.set(b.subarray(a0, a1), b0);
+  assert.throws(() => decode(x), /^Error: lof: frame 0 checksum mismatch$/);
+  const y = b.slice(); y.set(b.subarray(a0, a1), b0);      // frame 0 copied over frame 2: moved to another index
+  assert.throws(() => decode(y), /^Error: lof: frame 2 checksum mismatch$/);
+});
+
+test('a frame and its CRC spliced from another file with the same seek size: frame checksum mismatch', () => {
+  const b = silence(8000), o = silence(44100), [p0, p1] = frameAt(b, 1), [q0, q1] = frameAt(o, 1);
+  assert.equal(p1 - p0, q1 - q0);
+  assert.deepEqual(b.subarray(p0, p1 - 4), o.subarray(q0, q1 - 4), 'same frame bytes, only the CRC differs');
+  const x = b.slice(); x.set(o.subarray(q0, q1), p0);
+  assert.throws(() => decode(x), /^Error: lof: frame 1 checksum mismatch$/);
+});
+
+test('trailing bytes: LOF2 refuses them, LOF1 (1.0.0 fixture) still accepts them', () => {
+  const b = encode(...SMALL[0].slice(1)), x = new Uint8Array(b.length + 1); x.set(b);
+  assert.throws(() => decode(x), /^Error: lof: trailing bytes after last frame$/);
+  const l1 = new Uint8Array(fs.readFileSync(new URL('fixtures/v1.0.0/base00.lof', import.meta.url))), y = new Uint8Array(l1.length + 7); y.set(l1);
+  assert.deepEqual(decode(y).channels, decode(l1).channels);
+});
+
+test('LOF2 relabelled as LOF1 (2-bit magic change) is rejected or decodes the same audio, never wrong audio', () => {
+  const vs = [];
+  for (const [name, pcm, opts] of [...SMALL, ['tone grades', { sampleRate: 44100, bits: 16, channels: tone(2, 16, 44100, 3000) }, { frame: 1024 }]]) {
+    for (const g of [0, 5, 10]) {
+      const x = encode(pcm, { ...opts, grade: g }); x[3] = 0x31;
+      try { const d = decode(x); assert.deepEqual(d.channels, pcm.channels, `${name} g${g}: decoded wrong audio`); vs.push('same audio'); }
+      catch (e) { if (e.code === 'ERR_ASSERTION') throw e; assert.match(e.message, CLEAN); vs.push(e.message.replace(/\d+/g, '#')); }
+    }
+  }
+  console.log('# LOF2 -> LOF1 magic:', JSON.stringify(tally(vs)));
+  assert.equal(vs.length, 15);
 });
