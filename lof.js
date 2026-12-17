@@ -29,12 +29,12 @@ const EPS = 1e-3;
 function predictMono(chs, off, len, o, lpc, res, enc) {
   const C = 1, a = o.a, ax = 0, cc = o.c, muA = o.muA, muC = o.muC, bb = o.b, muB = o.muB;
   if ((a | ax | cc | bb) & 3) throw new Error('filter lengths must be multiples of 4');
-  const LA = a + 1, LC = cc + 1, LB = bb + 1, BB = bb > 0 ? bb : 1, AX = ax > 0 ? ax : 1, B = lpc.B, K = lpc.K, Q = lpc.q;
+  const LA = a + 1, LC = cc + 1, LB = bb + 1, BB = bb > 0 ? bb : 1, AX = ax > 0 ? ax : 1, B = lpc.B, Q = lpc.q;
   const ch0 = chs[0], wA0 = new Float64Array(a), bA0 = new Float64Array(2 * LA), wX0 = new Float64Array(AX), xb0 = new Float64Array(2 * AX), wC0 = new Float64Array(cc), bC0 = new Float64Array(2 * LC), wB0 = new Float64Array(BB), bB0 = new Float64Array(2 * LB);
   let ownA0 = 0, powA0 = 0, hA0 = 0, xh0 = 0, ownC0 = 0, powC0 = 0, hC0 = 0, ownB0 = 0, powB0 = 0, hB0 = 0, prev0 = 0, ord0 = 0, qo0 = 0, dv0 = 1;
   for (let t = 0, i = 0, bi = -1, nextB = 0; t < len; t++) {
     if (t === nextB) { bi++; nextB += B;
-      ord0 = lpc.ord[bi * C + 0]; qo0 = (bi * C + 0) * K; dv0 = lpc.div[bi * C + 0];
+      ord0 = lpc.ord[bi * C + 0]; qo0 = lpc.qo[bi * C + 0]; dv0 = lpc.div[bi * C + 0];
     }
       { // ---- channel 0
         // forward LPC (exact integer arithmetic carried in doubles; order 0 = previous sample)
@@ -98,15 +98,15 @@ function predictMono(chs, off, len, o, lpc, res, enc) {
 function predictStereo(chs, off, len, o, lpc, res, enc) {
   const C = 2, a = o.a, ax = o.ax, cc = o.c, muA = o.muA, muC = o.muC, bb = o.b, muB = o.muB;
   if ((a | ax | cc | bb) & 3) throw new Error('filter lengths must be multiples of 4');
-  const LA = a + 1, LC = cc + 1, LB = bb + 1, BB = bb > 0 ? bb : 1, AX = ax > 0 ? ax : 1, B = lpc.B, K = lpc.K, Q = lpc.q;
+  const LA = a + 1, LC = cc + 1, LB = bb + 1, BB = bb > 0 ? bb : 1, AX = ax > 0 ? ax : 1, B = lpc.B, Q = lpc.q;
   const ch0 = chs[0], wA0 = new Float64Array(a), bA0 = new Float64Array(2 * LA), wX0 = new Float64Array(AX), xb0 = new Float64Array(2 * AX), wC0 = new Float64Array(cc), bC0 = new Float64Array(2 * LC), wB0 = new Float64Array(BB), bB0 = new Float64Array(2 * LB);
   let ownA0 = 0, powA0 = 0, hA0 = 0, xh0 = 0, ownC0 = 0, powC0 = 0, hC0 = 0, ownB0 = 0, powB0 = 0, hB0 = 0, prev0 = 0, ord0 = 0, qo0 = 0, dv0 = 1;
   const ch1 = chs[1], wA1 = new Float64Array(a), bA1 = new Float64Array(2 * LA), wX1 = new Float64Array(AX), xb1 = new Float64Array(2 * AX), wC1 = new Float64Array(cc), bC1 = new Float64Array(2 * LC), wB1 = new Float64Array(BB), bB1 = new Float64Array(2 * LB);
   let ownA1 = 0, powA1 = 0, hA1 = 0, xh1 = 0, ownC1 = 0, powC1 = 0, hC1 = 0, ownB1 = 0, powB1 = 0, hB1 = 0, prev1 = 0, ord1 = 0, qo1 = 0, dv1 = 1;
   for (let t = 0, i = 0, bi = -1, nextB = 0; t < len; t++) {
     if (t === nextB) { bi++; nextB += B;
-      ord0 = lpc.ord[bi * C + 0]; qo0 = (bi * C + 0) * K; dv0 = lpc.div[bi * C + 0];
-      ord1 = lpc.ord[bi * C + 1]; qo1 = (bi * C + 1) * K; dv1 = lpc.div[bi * C + 1];
+      ord0 = lpc.ord[bi * C + 0]; qo0 = lpc.qo[bi * C + 0]; dv0 = lpc.div[bi * C + 0];
+      ord1 = lpc.ord[bi * C + 1]; qo1 = lpc.qo[bi * C + 1]; dv1 = lpc.div[bi * C + 1];
     }
       { // ---- channel 0
         // forward LPC (exact integer arithmetic carried in doubles; order 0 = previous sample)
@@ -245,7 +245,8 @@ function predictPass(chs, off, len, o, lpc, res, enc) {
 const PREC = 15;
 function analyse(chs, off, len, o) {
   const C = chs.length, K = o.maxOrder, B = o.lpcBlock, nb = Math.ceil(len / B);
-  const lpc = { B, K, ord: new Uint8Array(nb * C), div: new Float64Array(nb * C).fill(1), q: new Float64Array(nb * C * K), sh: new Uint8Array(nb * C) };
+  const lpc = { B, K, ord: new Uint8Array(nb * C), div: new Float64Array(nb * C).fill(1), q: new Float64Array(nb * C * K), qo: new Uint32Array(nb * C), sh: new Uint8Array(nb * C) };
+  for (let j = 0; j < nb * C; j++) lpc.qo[j] = j * K;
   const R = new Float64Array(K * K), r = new Float64Array(K), Lc = new Float64Array(K * K), y = new Float64Array(K), coef = new Float64Array(K);
   const cands = o.orders;
   for (let c = 0; c < C; c++) {
@@ -312,10 +313,20 @@ function writeLpc(lpc, C, nb) {
   return Uint8Array.from(out);
 }
 function readLpc(u8, C, len, o) {
-  const K = o.maxOrder, B = o.lpcBlock, nb = Math.ceil(len / B);
-  const lpc = { B, K, ord: new Uint8Array(nb * C), div: new Float64Array(nb * C).fill(1), q: new Float64Array(nb * C * K) };
-  let p = 0; const vint = () => { let v = 0, m = 1, b; do { b = u8[p++]; v += (b & 127) * m; m *= 128; } while (b & 128); return v % 2 ? -(v + 1) / 2 : v / 2; };
-  for (let j = 0; j < nb * C; j++) { const ord = u8[p++]; lpc.ord[j] = ord; if (ord) { lpc.div[j] = 2 ** u8[p++]; for (let k = 0; k < ord; k++) lpc.q[j * K + k] = vint(); } }
+  const K = o.maxOrder, B = o.lpcBlock, nb = Math.ceil(len / B), end = u8.length;
+  // every block and channel stores at least its order byte, and every coefficient at least one byte, so the
+  // section's size bounds the allocations; coefficients are packed (qo = offset of each block's first one)
+  if (nb * C > end) throw new Error('lof: corrupt stream (LPC section too short)');
+  const lpc = { B, K, ord: new Uint8Array(nb * C), div: new Float64Array(nb * C).fill(1), q: new Float64Array(end), qo: new Uint32Array(nb * C) };
+  let p = 0, nq = 0;
+  const byte = () => { if (p >= end) throw new Error('lof: corrupt stream (LPC section truncated)'); return u8[p++]; };
+  const vint = () => { let v = 0, m = 1, b, i = 0; do { if (++i > 8) throw new Error('lof: corrupt stream (bad LPC coefficient)'); b = byte(); v += (b & 127) * m; m *= 128; } while (b & 128); return v % 2 ? -(v + 1) / 2 : v / 2; };
+  for (let j = 0; j < nb * C; j++) {
+    const ord = byte(); if (ord > K || ord & 3) throw new Error('lof: corrupt stream (bad LPC order)');
+    lpc.ord[j] = ord; lpc.qo[j] = nq;
+    if (ord) { const sh = byte(); if (sh > 30) throw new Error('lof: corrupt stream (bad LPC shift)'); lpc.div[j] = 2 ** sh; for (let k = 0; k < ord; k++) lpc.q[nq++] = vint(); }
+  }
+  if (p !== end) throw new Error('lof: corrupt stream (LPC section size)');
   return lpc;
 }
 
@@ -377,6 +388,7 @@ function encodeFrame(chs, s0, len, o) {
     let sym;
     if (n < 2) sym = n; else { sym = 2 * n + ((m >>> (n - 2)) & 1); if (n > 2) bw.put(m & ((1 << (n - 2)) - 1), n - 2); }
     if (m) bw.put(r < 0 ? 1 : 0, 1);
+    if (sym >= NSYM) throw new RangeError('lof: residual too large (samples out of range)');
     syms[i] = sym; ctxs[i] = k; counts[k][sym]++; cx[c].adapt(m);
   }
   // tables
@@ -412,23 +424,30 @@ function encodeFrame(chs, s0, len, o) {
 
 function decodeFrame(u8, chs, s0, len, o) {
   const C = chs.length, stereo = C === 2, N = len * C;
+  if (u8.length < 12) throw new Error('lof: corrupt stream (frame truncated)');
   const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength), ll = dv.getUint32(0), tl = dv.getUint32(4), rl = dv.getUint32(8);
+  if (12 + ll + tl + rl > u8.length) throw new Error('lof: corrupt stream (frame sections exceed frame size)');
   const lpc = readLpc(u8.subarray(12, 12 + ll), C, len, o);
   u8 = u8.subarray(12 + ll - 8);   // re-base so the table / range-coder / raw offsets below are relative to offset 8
   // tables -> per context: decode lookup (slot -> symbol), freq, start
   const lut = new Uint8Array(NCTX * TOT), FR = new Uint16Array(NCTX * NSYM), ST = new Uint16Array(NCTX * NSYM);
-  let p = 8;
-  const vint = () => { let v = 0, sh = 0, b; do { b = u8[p++]; v |= (b & 127) << sh; sh += 7; } while (b & 128); return v; };
+  let p = 8; const tEnd = 8 + tl;
+  const byte = () => { if (p >= tEnd) throw new Error('lof: corrupt stream (tables truncated)'); return u8[p++]; };
+  const vint = () => { let v = 0, sh = 0, b; do { if (sh > 14) throw new Error('lof: corrupt stream (bad frequency varint)'); b = byte(); v |= (b & 127) << sh; sh += 7; } while (b & 128); return v; };
   for (let k = 0; k < NCTX; k++) {
-    const lo = u8[p++]; if (lo === 255) continue; const hi = u8[p++];
-    for (let s = lo, a = 0; s <= hi; s++) { const f = vint(); FR[k * NSYM + s] = f; ST[k * NSYM + s] = a; lut.fill(s, k * TOT + a, k * TOT + a + f); a += f; }
+    const lo = byte(); if (lo === 255) continue; const hi = byte();
+    if (lo > hi || hi >= NSYM) throw new Error('lof: corrupt stream (bad table range)');
+    let a = 0;
+    for (let s = lo; s <= hi; s++) { const f = vint(); if (a + f > TOT) throw new Error('lof: corrupt stream (bad frequency)'); FR[k * NSYM + s] = f; ST[k * NSYM + s] = a; lut.fill(s, k * TOT + a, k * TOT + a + f); a += f; }
+    if (a !== TOT) throw new Error('lof: corrupt stream (table does not sum to 4096)');
   }
+  if (p !== tEnd) throw new Error('lof: corrupt stream (table section size)');
   // ---- pass 1: residuals (context depends only on past residuals of the same channel)
   const res = new Int32Array(N);
   const rb = new Uint8Array(rl + 8); rb.set(u8.subarray(8 + tl, 8 + tl + rl));   // zero-padded: no bounds test in the loop
   const raw = u8.subarray(8 + tl + rl), rawLen = raw.length;
   let rp = 0, code = 0, range = 0xFFFFFFFF; for (let k = 0; k < 5; k++) code = (code * 256 + rb[rp++]) >>> 0;
-  let acc = 0, nb = 0, q = 0;                     // raw bit reader state (acc holds nb bits, nb <= 31)
+  let acc = 0, nb = 0, q = 0;                     // raw bit reader state (acc holds nb bits, nb <= 31; q counts bytes asked for)
   const mean = new Int32Array(2); mean[0] = mean[1] = 64;
   for (let i = 0; i < N; i++) {
     const c = stereo ? (i & 1) : 0, mn = mean[c];
@@ -436,6 +455,7 @@ function decodeFrame(u8, chs, s0, len, o) {
     // floor(code / r) is exact in doubles here (code < 2^32, r < 2^20)
     const rr = range >>> 12; let v = Math.floor(code / rr); if (v > 4095) v = 4095;
     const sym = lut[(k << 12) | v], j = k * NSYM + sym;
+    if (FR[j] === 0) throw new Error('lof: corrupt stream (symbol not in table)');
     code -= rr * ST[j]; range = rr * FR[j];
     while (range < 16777216) { range = (range * 256) >>> 0; code = ((code * 256) + rb[rp++]) >>> 0; }
     let m = sym;
@@ -444,15 +464,17 @@ function decodeFrame(u8, chs, s0, len, o) {
       let need = n - 2;
       while (need > 0) {                          // read 'need' raw bits, at most 16 at a time
         const take = need > 16 ? 16 : need;
-        while (nb < take) { acc = ((acc << 8) | (q < rawLen ? raw[q++] : 0)) & 0x7FFFFFFF; nb += 8; }
+        while (nb < take) { acc = ((acc << 8) | (q < rawLen ? raw[q] : 0)) & 0x7FFFFFFF; q++; nb += 8; }
         nb -= take; m = m * (1 << take) + ((acc >>> nb) & ((1 << take) - 1)); need -= take;
       }
     }
     let r = m;
-    if (m) { if (nb < 1) { acc = ((acc << 8) | (q < rawLen ? raw[q++] : 0)) & 0x7FFFFFFF; nb += 8; } nb--; if ((acc >>> nb) & 1) r = -m; }
+    if (m) { if (nb < 1) { acc = ((acc << 8) | (q < rawLen ? raw[q] : 0)) & 0x7FFFFFFF; q++; nb += 8; } nb--; if ((acc >>> nb) & 1) r = -m; }
     res[i] = r;
     mean[c] = mn + ((m * 16 - mn) >> 4);
   }
+  // a stream that ran out of data would otherwise decode silently from zero padding
+  if (rp > rl + 4 || q > rawLen) throw new Error('lof: corrupt stream (frame data truncated)');
   // ---- pass 2: prediction
   predictPass(chs, s0, len, o, lpc, res, false);
 }
@@ -486,12 +508,35 @@ export const DEFAULTS = { ...BASE, ...GRADES[DEFAULT_GRADE] };
 const MAGIC = 0x4C4F4631; // "LOF1"
 const NUMKEYS = ['frame', 'a', 'ax', 'muA', 'b', 'muB', 'c', 'muC', 'lpcBlock', 'maxOrder'];
 
+// Limits shared by encoder and decoder (the encoder never writes a stream its decoder rejects). They bound decode
+// time per sample (filter taps) and memory per frame; grades use frame 2^18, a/ax 4, b <= 256, c <= 16, maxOrder <= 16.
+const LIMITS = { frame: [1, 1 << 20], a: [0, 64], ax: [0, 64], b: [0, 1024], c: [0, 256], lpcBlock: [1, 1 << 20], maxOrder: [0, 64] };
+const MULT4 = ['a', 'ax', 'b', 'c', 'maxOrder'];
+function checkParams(o) {
+  for (const k in LIMITS) {
+    const v = o[k], [lo, hi] = LIMITS[k];
+    if (!Number.isInteger(v) || v < lo || v > hi) throw new RangeError(`lof: ${k} must be an integer ${lo}..${hi}`);
+  }
+  for (const k of MULT4) if (o[k] & 3) throw new RangeError(`lof: ${k} must be a multiple of 4`);
+  for (const k of ['muA', 'muB', 'muC']) if (!(o[k] >= 0 && o[k] <= 2)) throw new RangeError(`lof: ${k} must be a number 0..2`);
+}
+const checkBits = (bits) => { if (!Number.isInteger(bits) || bits < 1 || bits > 24) throw new RangeError('lof: bits must be an integer 1..24'); };
+
 export function encode({ sampleRate, bits = 16, channels }, opts = {}) {
   const { grade = DEFAULT_GRADE, ...rest } = opts;
   if (!Number.isInteger(grade) || grade < 0 || grade >= GRADES.length) throw new Error('grade must be an integer 0..10');
-  const o = { ...BASE, ...GRADES[grade], ...rest }, C = channels.length, n = channels[0].length;
-  if (C < 1 || C > 2) throw new Error('1 or 2 channels supported');
-  if (o.maxOrder & 3 || o.orders.some((p) => p & 3 || p > o.maxOrder)) throw new Error('LPC orders must be multiples of 4, <= maxOrder');
+  const o = { ...BASE, ...GRADES[grade], ...rest };
+  if (!Array.isArray(channels) || channels.length < 1 || channels.length > 2) throw new Error('1 or 2 channels supported');
+  const C = channels.length, n = channels[0].length;
+  if (!Number.isInteger(sampleRate) || sampleRate < 1 || sampleRate > 0xFFFFFFFF) throw new RangeError('lof: sampleRate must be an integer 1..4294967295');
+  checkBits(bits); checkParams(o);
+  if (!Array.isArray(o.orders) || o.orders.some((p) => !Number.isInteger(p) || p < 0 || p & 3 || p > o.maxOrder)) throw new Error('LPC orders must be multiples of 4, <= maxOrder');
+  if (!Number.isInteger(n) || n > 0xFFFFFFFF) throw new RangeError('lof: too many samples');
+  const lo = -(2 ** (bits - 1)), hi = 2 ** (bits - 1) - 1;
+  for (const ch of channels) {
+    if (!ch || ch.length !== n) throw new Error('lof: channels must have equal lengths');
+    for (let i = 0; i < n; i++) { const v = ch[i]; if (!(Number.isInteger(v) && v >= lo && v <= hi)) throw new RangeError(`lof: samples must be integers ${lo}..${hi} for ${bits}-bit`); }
+  }
   const frames = [];
   for (let s0 = 0; s0 < n; s0 += o.frame) frames.push(encodeFrame(channels, s0, Math.min(o.frame, n - s0), o));
   const hdr = 16 + NUMKEYS.length * 8 + 4 + frames.length * 4;
@@ -504,14 +549,36 @@ export function encode({ sampleRate, bits = 16, channels }, opts = {}) {
   return out;
 }
 
-export function decode(bytes) {
+// decode options: { maxSamples } = the most samples per channel to accept (default: 10 minutes at the stream's
+// sample rate; Infinity for no limit). A longer stream is refused with a RangeError before anything is allocated.
+const DEFAULT_MAX_SECONDS = 600, MAX_DEFAULT_RATE = 384000;
+export function decode(bytes, opts = {}) {
+  const { maxSamples } = opts;
+  if (maxSamples !== undefined && !(typeof maxSamples === 'number' && maxSamples >= 0 && (Number.isInteger(maxSamples) || maxSamples === Infinity)))
+    throw new RangeError('lof: maxSamples must be a non-negative integer or Infinity');
+  const HDR = 16 + NUMKEYS.length * 8 + 4;
+  if (bytes.length < 4) throw new Error('not a Lossless Flow (.lof) stream');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); let p = 0;
   const u32 = () => { const v = dv.getUint32(p); p += 4; return v; };
   if (u32() !== MAGIC) throw new Error('not a Lossless Flow (.lof) stream');
+  if (bytes.length < HDR) throw new Error('lof: corrupt stream (header truncated)');
   const sampleRate = u32(), cb = u32(), C = cb & 255, bits = cb >>> 8, n = u32(), o = {};
   for (const k of NUMKEYS) { o[k] = dv.getFloat64(p); p += 8; }
-  const nf = u32(), sizes = []; for (let i = 0; i < nf; i++) sizes.push(u32());
+  if (C !== 1 && C !== 2) throw new Error('lof: corrupt stream (channel count must be 1 or 2)');
+  if (sampleRate < 1) throw new Error('lof: corrupt stream (sample rate 0)');
+  checkBits(bits); checkParams(o);
+  // the default limit counts the rate at most 384 kHz, so a forged rate cannot lift it
+  const limit = maxSamples === undefined ? DEFAULT_MAX_SECONDS * Math.min(sampleRate, MAX_DEFAULT_RATE) : maxSamples;
+  if (n > limit) throw new RangeError(`lof: stream has ${n} samples per channel, more than maxSamples ${limit}`);
+  const nf = u32();
+  if (nf !== Math.ceil(n / o.frame)) throw new Error('lof: corrupt stream (frame count does not match length)');
+  if (nf * 4 > bytes.length - p) throw new Error('lof: corrupt stream (seek table truncated)');
+  const sizes = []; let total = 0; for (let i = 0; i < nf; i++) { const s = u32(); sizes.push(s); total += s; }
+  if (total > bytes.length - p) throw new Error('lof: corrupt stream (frames truncated)');
   const chs = []; for (let c = 0; c < C; c++) chs.push(new Int32Array(n));
   for (let f = 0, s0 = 0; f < nf; f++, s0 += o.frame) { decodeFrame(bytes.subarray(p, p + sizes[f]), chs, s0, Math.min(o.frame, n - s0), o); p += sizes[f]; }
+  // samples outside the declared bit depth can only come from a damaged or hostile stream: clamp them
+  const lo = -(2 ** (bits - 1)), hi = 2 ** (bits - 1) - 1;
+  for (const ch of chs) for (let i = 0; i < n; i++) { const v = ch[i]; if (v > hi) ch[i] = hi; else if (v < lo) ch[i] = lo; }
   return { sampleRate, bits, channels: chs };
 }

@@ -91,6 +91,10 @@ For long files, run `encode` and `decode` in a Web Worker.
 
 To store a file the browser decodes (MP3, AAC, Ogg…), convert the `AudioBuffer` to integer PCM with your own fixed rounding first. LoF is lossless with respect to the integer PCM it's given; different browsers' decoders may produce slightly different PCM from the same lossy file.
 
+## Limits
+
+`decode(bytes, { maxSamples })` refuses a stream longer than `maxSamples` per channel with a `RangeError`, before it allocates the output. The default is 10 minutes at the stream's sample rate (the rate counts as at most 384 kHz); pass a larger number, or `Infinity`, for longer files. A damaged or invalid stream throws an `Error` whose message starts with `lof:`; the decoder never loops or allocates more than the file's own sizes justify. Header settings must be in range: `frame` and `lpcBlock` 1–2^20, `a` and `ax` 0–64, `b` 0–1024, `c` 0–256, `maxOrder` 0–64 (filter lengths and orders multiples of 4), step sizes 0–2. `encode` checks the same settings, needs `bits` 1–24 and integer samples within that bit depth in channels of equal length, and throws otherwise. `readWav` accepts only RIFF/WAVE integer PCM, mono or stereo; `writeWav` refuses samples outside the bit depth. `lof decode` and `lof encode` print these errors as one line and exit with code 1.
+
 ## How it works
 
 Per sample and channel (stereo channels interleaved):
@@ -142,6 +146,7 @@ This is a summary of public records checked on 2026-12-15. **It isn't legal advi
 | `bench.js` | `node bench.js <folder of .wav> [grades, e.g. 0,5,10]`: LoF vs FLAC sizes and speeds, grouped by file name (`lossless` / `synth` / everything else counts as lossy-sourced); checks every round trip; writes `results.json`. Needs `npm i` (libflac.js) |
 | `flacjs.js` | FLAC baseline using libflac.js's pure-JS build (benchmark only) |
 | `results.json` | The measurements above |
+| `test/` | `node --test 'test/*.test.mjs'`: round trips, files written by 1.0.0, and damaged or hostile input |
 
 ## Authors
 

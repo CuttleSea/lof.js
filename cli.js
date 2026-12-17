@@ -19,6 +19,7 @@ const [input, outArg] = files;
 if (!['encode', 'decode'].includes(cmd) || !input) usage();
 const swapExt = (p, ext) => p.replace(/\.[^./\\]*$/, '') + ext;
 const t = performance.now();
+try {
 if (cmd === 'encode') {
   const out = outArg || swapExt(input, '.lof');
   const pcm = readWav(fs.readFileSync(input));
@@ -31,4 +32,9 @@ if (cmd === 'encode') {
   const pcm = decode(new Uint8Array(fs.readFileSync(input)));
   fs.writeFileSync(out, writeWav(pcm));
   console.log(`${out}: ${pcm.channels[0].length} samples x ${pcm.channels.length} ch, ${pcm.bits}-bit ${pcm.sampleRate} Hz in ${((performance.now() - t) / 1000).toFixed(2)} s`);
+}
+} catch (e) {
+  // invalid or damaged input: print the codec's message instead of a stack trace; other errors keep their trace
+  if (/^(lof|wav)\b|^not a Lossless Flow|^need 16- or 24-bit|^grade must|^1 or 2 channels|^LPC orders/.test(e.message)) { console.error(`${input}: ${e.message}`); process.exit(1); }
+  throw e;
 }
