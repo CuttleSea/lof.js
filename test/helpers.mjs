@@ -131,3 +131,21 @@ export function isolated(name, { lib = ROOT, timeout = 5000 } = {}) {
   if (r.error || r.signal) return { st: 'killed', err: String(r.error || r.signal) };
   try { return JSON.parse(r.stdout.trim().split('\n').pop()); } catch { return { st: 'crash', err: (r.stderr || '').slice(-300) }; }
 }
+
+// ---- a music-like signal, generated sample by sample from its index, so any part can be regenerated
+// melody: a note every quarter second from a pentatonic scale, 4 harmonics, decaying envelope; bass: a note every
+// bar; both panned differently per channel; plus quiet noise (the dither of a real recording)
+export const RATE = 44100; const BEAT = RATE / 4, BAR = BEAT * 8, SCALE = [0, 2, 4, 7, 9, 12, 14, 16];
+const hash = (x) => { x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); x = Math.imul(x ^ (x >>> 16), 0x45d9f3b); return ((x ^ (x >>> 16)) >>> 0) / 4294967296; };
+export function music(start, len) {
+  const L = new Int32Array(len), R = new Int32Array(len);
+  for (let j = 0; j < len; j++) {
+    const i = start + j, k = Math.floor(i / BEAT), bk = Math.floor(i / BAR);
+    const f = 220 * 2 ** (SCALE[Math.floor(hash(k) * 8)] / 12), fb = 55 * 2 ** (SCALE[Math.floor(hash(bk + 99991) * 5)] / 12);
+    const t = (i - k * BEAT) / RATE, tb = (i - bk * BAR) / RATE, env = Math.exp(-t * 6), envb = Math.exp(-tb * 1.5), w = 2 * Math.PI * f * t;
+    const mel = env * (Math.sin(w) + 0.5 * Math.sin(2 * w) + 0.25 * Math.sin(3 * w) + 0.12 * Math.sin(4 * w)), bass = envb * Math.sin(2 * Math.PI * fb * tb);
+    const n0 = (hash(i * 2 + 7) - 0.5) * 6, n1 = (hash(i * 2 + 8) - 0.5) * 6;
+    L[j] = Math.round(9000 * (0.8 * mel + 0.6 * bass) + n0); R[j] = Math.round(9000 * (0.5 * mel + 0.9 * bass) + n1);
+  }
+  return [L, R];
+}

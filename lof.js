@@ -537,42 +537,58 @@ function checkParams(o) {
 }
 const checkBits = (bits) => { if (!Number.isInteger(bits) || bits < 1 || bits > 24) throw new RangeError('lof: bits must be an integer 1..24'); };
 
-export function encode({ sampleRate, bits = 16, channels }, opts = {}) {
+// encoder settings: the grade's, overridden by individual settings (shared by encode and LofEncoder)
+function settingsFor(opts) {
   const { grade = DEFAULT_GRADE, ...rest } = opts;
   if (!Number.isInteger(grade) || grade < 0 || grade >= GRADES.length) throw new Error('grade must be an integer 0..10');
-  const o = { ...BASE, ...GRADES[grade], ...rest };
-  if (!Array.isArray(channels) || channels.length < 1 || channels.length > 2) throw new Error('1 or 2 channels supported');
-  const C = channels.length, n = channels[0].length;
+  return { ...BASE, ...GRADES[grade], ...rest };
+}
+function checkSettings(o, sampleRate, bits) {
   if (!Number.isInteger(sampleRate) || sampleRate < 1 || sampleRate > 0xFFFFFFFF) throw new RangeError('lof: sampleRate must be an integer 1..4294967295');
   checkBits(bits); checkParams(o);
   if (!Array.isArray(o.orders) || o.orders.some((p) => !Number.isInteger(p) || p < 0 || p & 3 || p > o.maxOrder)) throw new Error('LPC orders must be multiples of 4, <= maxOrder');
-  if (!Number.isInteger(n) || n > 0xFFFFFFFF) throw new RangeError('lof: too many samples');
+}
+function checkSamples(ch, start, end, bits) {
   const lo = -(2 ** (bits - 1)), hi = 2 ** (bits - 1) - 1;
-  for (const ch of channels) {
-    if (!ch || ch.length !== n) throw new Error('lof: channels must have equal lengths');
-    for (let i = 0; i < n; i++) { const v = ch[i]; if (!(Number.isInteger(v) && v >= lo && v <= hi)) throw new RangeError(`lof: samples must be integers ${lo}..${hi} for ${bits}-bit`); }
-  }
-  const frames = [];
-  for (let s0 = 0; s0 < n; s0 += o.frame) frames.push(encodeFrame(channels, s0, Math.min(o.frame, n - s0), o));
-  const hdr = 16 + NUMKEYS.length * 8 + 4 + frames.length * 4 + 4;
-  const out = new Uint8Array(hdr + frames.reduce((a, f) => a + f.length + 4, 0)), dv = new DataView(out.buffer);
+  for (let i = start; i < end; i++) { const v = ch[i]; if (!(Number.isInteger(v) && v >= lo && v <= hi)) throw new RangeError(`lof: samples must be integers ${lo}..${hi} for ${bits}-bit`); }
+}
+// the header: everything before the first frame (frame sizes include each frame's CRC)
+const HDR = 16 + NUMKEYS.length * 8 + 4;               // magic .. frame count; the seek table follows
+function writeHeader(sampleRate, C, bits, n, o, sizes) {
+  const out = new Uint8Array(HDR + sizes.length * 4 + 4), dv = new DataView(out.buffer);
   let p = 0; const u32 = (v) => { dv.setUint32(p, v); p += 4; };
   u32(MAGIC2); u32(sampleRate); u32(C | (bits << 8)); u32(n);
   for (const k of NUMKEYS) { dv.setFloat64(p, o[k]); p += 8; }
-  u32(frames.length); for (const f of frames) u32(f.length + 4);      // seek table (frame sizes include the CRC)
+  u32(sizes.length); for (const s of sizes) u32(s);                    // seek table
   const hcrc = crc32(out, 0, p); u32(hcrc);                             // header CRC: magic .. end of seek table
-  frames.forEach((f, i) => { const s = p; out.set(f, p); p += f.length; u32(frameCrc(hcrc, i, out, s, p)); });
+  return { header: out, hcrc };
+}
+
+export function encode({ sampleRate, bits = 16, channels }, opts = {}) {
+  const o = settingsFor(opts);
+  if (!Array.isArray(channels) || channels.length < 1 || channels.length > 2) throw new Error('1 or 2 channels supported');
+  const C = channels.length, n = channels[0].length;
+  checkSettings(o, sampleRate, bits);
+  if (!Number.isInteger(n) || n > 0xFFFFFFFF) throw new RangeError('lof: too many samples');
+  for (const ch of channels) {
+    if (!ch || ch.length !== n) throw new Error('lof: channels must have equal lengths');
+    checkSamples(ch, 0, n, bits);
+  }
+  const frames = [];
+  for (let s0 = 0; s0 < n; s0 += o.frame) frames.push(encodeFrame(channels, s0, Math.min(o.frame, n - s0), o));
+  const { header, hcrc } = writeHeader(sampleRate, C, bits, n, o, frames.map((f) => f.length + 4));
+  const out = new Uint8Array(header.length + frames.reduce((a, f) => a + f.length + 4, 0)), dv = new DataView(out.buffer);
+  out.set(header); let p = header.length;
+  frames.forEach((f, i) => { const s = p; out.set(f, p); p += f.length; dv.setUint32(p, frameCrc(hcrc, i, out, s, p)); p += 4; });
   return out;
 }
 
 // decode options: { maxSamples } = the most samples per channel to accept (default: 10 minutes at the stream's
 // sample rate; Infinity for no limit). A longer stream is refused with a RangeError before anything is allocated.
 const DEFAULT_MAX_SECONDS = 600, MAX_DEFAULT_RATE = 384000;
-export function decode(bytes, opts = {}) {
-  const { maxSamples } = opts;
-  if (maxSamples !== undefined && !(typeof maxSamples === 'number' && maxSamples >= 0 && (Number.isInteger(maxSamples) || maxSamples === Infinity)))
-    throw new RangeError('lof: maxSamples must be a non-negative integer or Infinity');
-  const HDR = 16 + NUMKEYS.length * 8 + 4;
+// Read and check the header: magic, header CRC (LOF2), fields, the maxSamples limit, frame count and seek table.
+// bytes needs to hold the header only; frames are not touched.
+function parseHeader(bytes, maxSamples) {
   if (bytes.length < 4) throw new Error('not a Lossless Flow (.lof) stream');
   const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength); let p = 0;
   const u32 = () => { const v = dv.getUint32(p); p += 4; return v; };
@@ -598,20 +614,163 @@ export function decode(bytes, opts = {}) {
   if (nf * 4 > bytes.length - p) throw new Error('lof: corrupt stream (seek table truncated)');
   const sizes = []; let total = 0; for (let i = 0; i < nf; i++) { const s = u32(); sizes.push(s); total += s; }
   if (v2) p += 4;                                          // header CRC, checked above
-  if (total > bytes.length - p) throw new Error('lof: corrupt stream (frames truncated)');
-  if (v2 && total < bytes.length - p) throw new Error('lof: trailing bytes after last frame');
-  const chs = []; for (let c = 0; c < C; c++) chs.push(new Int32Array(n));
-  for (let f = 0, s0 = 0; f < nf; f++, s0 += o.frame) {
-    let end = p + sizes[f];
-    if (v2) {                                              // LOF2: the frame's last 4 bytes are the CRC of the rest
-      if (sizes[f] < 4) throw new Error('lof: corrupt stream (frame truncated)');
-      end -= 4;
-      if (frameCrc(hcrc, f, bytes, p, end) !== dv.getUint32(end)) throw new Error(`lof: frame ${f} checksum mismatch`);
-    }
-    decodeFrame(bytes.subarray(p, end), chs, s0, Math.min(o.frame, n - s0), o); p += sizes[f];
+  return { v2, hcrc, sampleRate, C, bits, n, o, nf, sizes, total, headerSize: p };
+}
+// Decode frame f (u8[start, end), the CRC included for LOF2) into chs at sample s0.
+function decodeChecked(h, f, u8, start, end, chs, s0, len) {
+  if (h.v2) {                                              // LOF2: the frame's last 4 bytes are the CRC of the rest
+    if (end - start < 4) throw new Error('lof: corrupt stream (frame truncated)');
+    end -= 4;
+    if (frameCrc(h.hcrc, f, u8, start, end) !== ((u8[end] << 24 | u8[end + 1] << 16 | u8[end + 2] << 8 | u8[end + 3]) >>> 0)) throw new Error(`lof: frame ${f} checksum mismatch`);
   }
-  // samples outside the declared bit depth can only come from a damaged or hostile stream: clamp them
+  decodeFrame(u8.subarray(start, end), chs, s0, len, h.o);
+}
+// samples outside the declared bit depth can only come from a damaged or hostile stream: clamp them
+function clamp(chs, bits, start, end) {
   const lo = -(2 ** (bits - 1)), hi = 2 ** (bits - 1) - 1;
-  for (const ch of chs) for (let i = 0; i < n; i++) { const v = ch[i]; if (v > hi) ch[i] = hi; else if (v < lo) ch[i] = lo; }
-  return { sampleRate, bits, channels: chs };
+  for (const ch of chs) for (let i = start; i < end; i++) { const v = ch[i]; if (v > hi) ch[i] = hi; else if (v < lo) ch[i] = lo; }
+}
+
+export function decode(bytes, opts = {}) {
+  const { maxSamples } = opts;
+  if (maxSamples !== undefined && !(typeof maxSamples === 'number' && maxSamples >= 0 && (Number.isInteger(maxSamples) || maxSamples === Infinity)))
+    throw new RangeError('lof: maxSamples must be a non-negative integer or Infinity');
+  const h = parseHeader(bytes, maxSamples), { nf, sizes, total, n } = h;
+  let p = h.headerSize;
+  if (total > bytes.length - p) throw new Error('lof: corrupt stream (frames truncated)');
+  if (h.v2 && total < bytes.length - p) throw new Error('lof: trailing bytes after last frame');
+  const chs = []; for (let c = 0; c < h.C; c++) chs.push(new Int32Array(n));
+  for (let f = 0, s0 = 0; f < nf; f++, s0 += h.o.frame) { decodeChecked(h, f, bytes, p, p + sizes[f], chs, s0, Math.min(h.o.frame, n - s0)); p += sizes[f]; }
+  clamp(chs, h.bits, 0, n);
+  return { sampleRate: h.sampleRate, bits: h.bits, channels: chs };
+}
+
+// ---------------------------------------------------------------- streaming
+// The header comes first and holds every frame's size, and each LOF2 frame CRC is seeded with the header CRC, so
+// a frame's last 4 bytes can only be written once every frame is known. LofEncoder hands out each frame's bytes
+// as soon as the frame is full and keeps only its size and a partial CRC; finish() then returns the header and the
+// 4-byte trailer that follows each frame. The file is: header, frame 0, trailer 0, frame 1, trailer 1, ...
+// The output is byte-identical to encode() with the same settings.
+
+// CRC register arithmetic over GF(2) (zlib's crc32_combine): crcAdd(r, u8) == crcShift(r, u8.length) ^ crcAdd(0, u8)
+function gf2Times(mat, vec) { let s = 0; for (let i = 0; vec; i++, vec >>>= 1) if (vec & 1) s ^= mat[i]; return s >>> 0; }
+function gf2Square(sq, mat) { for (let i = 0; i < 32; i++) sq[i] = gf2Times(mat, mat[i]); }
+function crcShift(reg, len) {                            // reg advanced by len zero bytes
+  reg >>>= 0; if (!len) return reg;
+  const even = new Uint32Array(32), odd = new Uint32Array(32);
+  odd[0] = 0xEDB88320; for (let i = 1; i < 32; i++) odd[i] = 1 << (i - 1);   // one zero bit
+  gf2Square(even, odd); gf2Square(odd, even);            // two, then four zero bits
+  for (;;) {
+    gf2Square(even, odd); if (len & 1) reg = gf2Times(even, reg);           // 8, 32, 128 ... zero bits
+    len = Math.floor(len / 2); if (!len) break;
+    gf2Square(odd, even); if (len & 1) reg = gf2Times(odd, reg);
+    len = Math.floor(len / 2); if (!len) break;
+  }
+  return reg;
+}
+
+// new LofEncoder({ sampleRate, bits = 16, channels: 1 | 2 }, opts)   opts as for encode()
+//   push(chunk)  chunk: one array per channel (Int32Array or any integer array), equal lengths, any length;
+//                returns the frames completed by this chunk (Uint8Array[], in order, possibly empty)
+//   finish()     encodes the last partial frame; returns { frames, header, trailers }: frames as push(),
+//                header (Uint8Array), trailers (one 4-byte Uint8Array per frame of the whole stream)
+// Memory: one frame of input per channel (frame samples, 2^18 by default) plus one encoded frame.
+export class LofEncoder {
+  constructor({ sampleRate, bits = 16, channels }, opts = {}) {
+    const o = settingsFor(opts);
+    if (channels !== 1 && channels !== 2) throw new Error('1 or 2 channels supported');
+    checkSettings(o, sampleRate, bits);
+    this.o = o; this.sampleRate = sampleRate; this.bits = bits; this.C = channels;
+    this.buf = []; for (let c = 0; c < channels; c++) this.buf.push(new Int32Array(o.frame));
+    this.fill = 0; this.n = 0; this.sizes = []; this.regs = []; this.done = false;
+  }
+  push(chunk) {
+    if (this.done) throw new Error('lof: encoder already finished');
+    if (!Array.isArray(chunk) || chunk.length !== this.C) throw new Error(`lof: a chunk needs ${this.C} channel(s)`);
+    const len = chunk[0] ? chunk[0].length : NaN;
+    for (const ch of chunk) {
+      if (!ch || ch.length !== len) throw new Error('lof: channels must have equal lengths');
+      checkSamples(ch, 0, len, this.bits);
+    }
+    if (!Number.isInteger(len) || this.n + len > 0xFFFFFFFF) throw new RangeError('lof: too many samples');
+    this.n += len;
+    const out = [], F = this.o.frame;
+    for (let i = 0; i < len;) {
+      const take = Math.min(F - this.fill, len - i);
+      for (let c = 0; c < this.C; c++) {
+        const src = chunk[c];
+        if (ArrayBuffer.isView(src)) this.buf[c].set(src.subarray(i, i + take), this.fill);
+        else for (let k = 0; k < take; k++) this.buf[c][this.fill + k] = src[i + k];
+      }
+      this.fill += take; i += take;
+      if (this.fill === F) out.push(this.#flush());
+    }
+    return out;
+  }
+  #flush() {
+    const f = encodeFrame(this.buf, 0, this.fill, this.o);
+    this.sizes.push(f.length + 4); this.regs.push(crcAdd(0, f, 0, f.length) >>> 0); this.fill = 0;
+    return f;
+  }
+  finish() {
+    if (this.done) throw new Error('lof: encoder already finished');
+    this.done = true;
+    const frames = this.fill ? [this.#flush()] : [];
+    const { header, hcrc } = writeHeader(this.sampleRate, this.C, this.bits, this.n, this.o, this.sizes);
+    const seed = new Uint8Array(8), sd = new DataView(seed.buffer); sd.setUint32(0, hcrc);
+    const trailers = this.sizes.map((size, i) => {
+      sd.setUint32(4, i);
+      const crc = (crcShift(crcAdd(-1, seed, 0, 8), size - 4) ^ this.regs[i] ^ 0xFFFFFFFF) >>> 0;
+      const t = new Uint8Array(4); new DataView(t.buffer).setUint32(0, crc); return t;
+    });
+    this.buf = null;
+    return { frames, header, trailers };
+  }
+}
+
+// Random access to a stream whose bytes are read in pieces (File.slice, HTTP Range, a file handle).
+//   lofHeaderSize(prefix)   prefix: the first LOF_PREFIX (100) bytes or more; returns the header's full size
+//   new LofReader(header, { fileSize })   header: the stream's first headerSize bytes (more is fine); fileSize, if
+//                given, is checked against the seek table (truncated stream / LOF2 trailing bytes)
+//   reader.frameRange(i)   [start, end) byte offsets of frame i in the stream, its CRC included
+//   reader.frameOf(sample) the frame holding that sample; frame i starts at sample i * frameLength
+//   reader.decodeFrame(i, bytes)   bytes: exactly frame i's bytes; returns one Int32Array per channel
+// There is no maxSamples limit: memory per decodeFrame is bounded by the frame size.
+export const LOF_PREFIX = HDR;
+export function lofHeaderSize(prefix) {
+  if (prefix.length < 4) throw new Error('not a Lossless Flow (.lof) stream');
+  const dv = new DataView(prefix.buffer, prefix.byteOffset, prefix.byteLength), magic = dv.getUint32(0);
+  if (magic !== MAGIC1 && magic !== MAGIC2) throw new Error('not a Lossless Flow (.lof) stream');
+  if (prefix.length < HDR) throw new Error('lof: corrupt stream (header truncated)');
+  return HDR + dv.getUint32(HDR - 4) * 4 + (magic === MAGIC2 ? 4 : 0);
+}
+export class LofReader {
+  constructor(header, { fileSize } = {}) {
+    const h = parseHeader(header, Infinity);
+    this.h = h; this.sampleRate = h.sampleRate; this.bits = h.bits; this.channels = h.C; this.length = h.n;
+    this.frameLength = h.o.frame; this.frameCount = h.nf; this.headerSize = h.headerSize; this.byteLength = h.headerSize + h.total;
+    this.offsets = new Float64Array(h.nf + 1); this.offsets[0] = h.headerSize;
+    for (let i = 0; i < h.nf; i++) this.offsets[i + 1] = this.offsets[i] + h.sizes[i];
+    if (fileSize !== undefined) {
+      if (this.byteLength > fileSize) throw new Error('lof: corrupt stream (frames truncated)');
+      if (h.v2 && this.byteLength < fileSize) throw new Error('lof: trailing bytes after last frame');
+    }
+  }
+  frameRange(i) {
+    if (!Number.isInteger(i) || i < 0 || i >= this.frameCount) throw new RangeError(`lof: no frame ${i}`);
+    return [this.offsets[i], this.offsets[i + 1]];
+  }
+  frameOf(sample) {
+    if (!Number.isInteger(sample) || sample < 0 || sample >= this.length) throw new RangeError(`lof: no sample ${sample}`);
+    return Math.floor(sample / this.frameLength);
+  }
+  decodeFrame(i, bytes) {
+    const [start, end] = this.frameRange(i);
+    if (bytes.length !== end - start) throw new Error(`lof: frame ${i} needs ${end - start} bytes, got ${bytes.length}`);
+    const s0 = i * this.frameLength, len = Math.min(this.frameLength, this.length - s0), chs = [];
+    for (let c = 0; c < this.channels; c++) chs.push(new Int32Array(len));
+    decodeChecked(this.h, i, bytes, 0, bytes.length, chs, 0, len);
+    clamp(chs, this.bits, 0, len);
+    return chs;
+  }
 }

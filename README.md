@@ -87,7 +87,32 @@ const restored = decode(lofBytes);                              // identical sam
 const wavBytes = writeWav(restored);                            // playable in <audio>
 ```
 
-For long files, run `encode` and `decode` in a Web Worker.
+For long files, run `encode` and `decode` in a Web Worker, or use the streaming API below.
+
+### Streaming (long files, bounded memory)
+
+`LofEncoder` takes PCM in chunks of any length and hands out each frame as soon as it is full; it holds one frame of input (2^18 samples per channel by default). Because the header carries every frame's size and each frame's CRC is seeded with the header CRC, the header and the 4-byte trailer after each frame come from `finish()`. The file is the header, then each frame followed by its trailer, and it is byte-identical to `encode()` with the same settings.
+
+```js
+import { LofEncoder, LofReader, lofHeaderSize, LOF_PREFIX } from './lof.js';
+
+const enc = new LofEncoder({ sampleRate: 44100, bits: 16, channels: 2 }, { grade: 5 });
+for (const chunk of chunks) store(enc.push(chunk));      // chunk: [Int32Array, Int32Array]; returns finished frames
+const { frames, header, trailers } = enc.finish();       // the last frames, the header, one 4-byte trailer per frame
+// file = header, frame 0, trailers[0], frame 1, trailers[1], ...
+```
+
+`LofReader` decodes one frame at a time from byte ranges (`File.slice`, HTTP Range, a file handle), with no 10-minute limit:
+
+```js
+const head = await bytes(0, LOF_PREFIX);                 // the first 100 bytes give the header size
+const r = new LofReader(await bytes(0, lofHeaderSize(head)), { fileSize: file.size });
+const i = r.frameOf(sampleIndex);                        // frame i starts at sample i * r.frameLength
+const [start, end] = r.frameRange(i);
+const channels = r.decodeFrame(i, await bytes(start, end - start));   // Int32Array per channel; CRC checked
+```
+
+`r.sampleRate`, `r.bits`, `r.channels`, `r.length` (samples per channel), `r.frameCount` and `r.frameLength` describe the stream. Reads LOF2 and LOF1.
 
 To store a file the browser decodes (MP3, AAC, Ogg…), convert the `AudioBuffer` to integer PCM with your own fixed rounding first. LoF is lossless with respect to the integer PCM it's given; different browsers' decoders may produce slightly different PCM from the same lossy file.
 
@@ -149,7 +174,7 @@ This is a summary of public records checked on 2026-12-15. **It isn't legal advi
 | `bench.js` | `node bench.js <folder of .wav> [grades, e.g. 0,5,10]`: LoF vs FLAC sizes and speeds, grouped by file name (`lossless` / `synth` / everything else counts as lossy-sourced); checks every round trip; writes `results.json`. Needs `npm i` (libflac.js) |
 | `flacjs.js` | FLAC baseline using libflac.js's pure-JS build (benchmark only) |
 | `results.json` | The measurements above |
-| `test/` | `node --test 'test/*.test.mjs'`: round trips, files written by 1.0.0 (LOF1), LOF2 checksums, and damaged or hostile input |
+| `test/` | `node --test 'test/*.test.mjs'`: round trips, files written by 1.0.0 (LOF1), LOF2 checksums, damaged or hostile input, and the streaming API (byte-identical to `encode`/`decode`; a 10.5-minute stream frame by frame) |
 
 ## Authors
 
